@@ -106,7 +106,22 @@ input[type="color"] { height: 42px; padding: 4px; }
   width: min(100%, 340px); aspect-ratio: 9 / 16; background: #000;
   border-radius: 14px; overflow: hidden; box-shadow: 0 12px 40px rgba(0,0,0,0.45); position: relative;
 }
-.stage canvas { width: 100%; height: 100%; display: block; }
+.stage canvas {
+  width: 100%; height: 100%; display: block;
+  user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; -webkit-user-drag: none;
+  touch-action: pan-y;
+}
+.stage.can-adjust canvas { cursor: grab; }
+.stage.adjusting { touch-action: none; }
+.stage.adjusting canvas { cursor: grabbing; touch-action: none; }
+.focus-guide {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+  background: rgba(20, 8, 12, 0.82); color: #fff;
+  font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em;
+  padding: 6px 12px; border-radius: 999px; pointer-events: none;
+  white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,0.35);
+}
 #work { position: absolute; left: -9999px; top: 0; width: 1080px; height: 1920px; }
 .toggle { display: flex; align-items: center; gap: 8px; font-size: 0.9rem; }
 .toggle input { width: 18px; height: 18px; }
@@ -300,11 +315,13 @@ input[type="range"] {
   <section class="card">
     <h2><span class="step-num">5</span>プレビューして保存</h2>
     <div class="preview-wrap">
-      <div class="stage">
+      <div class="stage" id="previewStage">
         <canvas id="preview" width="540" height="960"></canvas>
+        <div id="focusGuide" class="focus-guide" hidden>位置を調整中</div>
       </div>
       <canvas id="work" width="1080" height="1920"></canvas>
     </div>
+    <p class="hint" id="focusHint" style="text-align:center">写真を長押ししながら動かすと中心を合わせられます</p>
     <p class="hint" id="durationHint" style="text-align:center">動画の長さは出勤人数に合わせて自動で決まります。</p>
     <label class="fld" style="margin-top:12px;width:100%;max-width:340px;margin-left:auto;margin-right:auto">
       <span>キラキラの量</span>
@@ -544,6 +561,28 @@ input[type="range"] {
       drawCover(ctx, img, x, y, w, h, ox, oy);
     }
     ctx.restore();
+  }
+  // ox/oy are a 0-1 focus point in the source image (same idea as focusX/focusY).
+  // Stored independently of the current frame size so a later layout change still covers.
+  function focusRange(imgW, imgH, frameW, frameH) {
+    const scale = Math.max(frameW / Math.max(1, imgW), frameH / Math.max(1, imgH));
+    const dw = imgW * scale, dh = imgH * scale;
+    let minX = dw > 0 ? (frameW / (2 * dw)) : 0.5;
+    let maxX = 1 - minX;
+    let minY = dh > 0 ? (frameH / (2 * dh)) : 0.5;
+    let maxY = 1 - minY;
+    if (minX > maxX) { minX = 0.5; maxX = 0.5; }
+    if (minY > maxY) { minY = 0.5; maxY = 0.5; }
+    return { minX: minX, maxX: maxX, minY: minY, maxY: maxY };
+  }
+  function clampFocus(img, frameW, frameH, ox, oy) {
+    if (!img) return { ox: 0.5, oy: 0.5 };
+    const r = focusRange(img.width, img.height, frameW, frameH);
+    return { ox: clamp(ox == null ? 0.5 : ox, r.minX, r.maxX), oy: clamp(oy == null ? 0.5 : oy, r.minY, r.maxY) };
+  }
+  function photoRectForCell(cell, L) {
+    const bar = (L && L.nameBar) || 0;
+    return { x: cell.x, y: cell.y, w: cell.w, h: Math.max(1, cell.h - bar) };
   }
   function verticalGradient(ctx, x, y, w, h, c1, c2) {
     const g = ctx.createLinearGradient(0, y, 0, y+h);
@@ -861,6 +900,9 @@ input[type="range"] {
   let sparkles = [];
   let playing = false, playTimer = 0, playStart = 0;
   let saving = false;
+  let focusUi = null;
+  const FOCUS_LONG_MS = 280;
+  const FOCUS_CANCEL_PX = 10;
 
   const work = $("work");
   const wctx = work.getContext("2d", { alpha: false });
@@ -1714,6 +1756,47 @@ input[type="range"] {
 
   function blitPreview() {
     pctx.drawImage(work, 0, 0, preview.width, preview.height);
+    if (focusUi && focusUi.active && focusUi.cell && layout) {
+      const s = preview.width / W;
+      const cell = focusUi.cell;
+      pctx.save();
+      pctx.strokeStyle = "rgba(255, 90, 150, 0.95)";
+      pctx.lineWidth = Math.max(3, 7 * s);
+      pctx.shadowColor = "rgba(255, 90, 150, 0.7)";
+      pctx.shadowBlur = 14 * s;
+      roundedRect(pctx, cell.x * s, cell.y * s, cell.w * s, cell.h * s, (layout.radius || 18) * s);
+      pctx.stroke();
+      pctx.restore();
+    }
+  }
+  function repaintPersonThumbs(id) {
+    const people = todayPeople();
+    document.querySelectorAll("#roster .person").forEach(function (el) {
+      if (id && el.dataset.id !== id) return;
+      const p = personById(el.dataset.id);
+      const cv = el.querySelector(".thumb canvas");
+      if (p && cv) paintThumb(cv, p);
+    });
+    document.querySelectorAll("#todayList .today-item").forEach(function (el, i) {
+      const p = people[i];
+      if (id && (!p || p.id !== id)) return;
+      const cv = el.querySelector("canvas");
+      if (p && cv) paintThumb(cv, p);
+    });
+  }
+  function hitTodayPhoto(wx, wy) {
+    if (!layout) return null;
+    const people = todayPeople();
+    for (let i = 0; i < people.length; i++) {
+      const cell = layout.cells[i];
+      if (!cell) continue;
+      const r = photoRectForCell(cell, layout);
+      if (wx >= r.x && wy >= r.y && wx <= r.x + r.w && wy <= r.y + r.h) {
+        if (!images[people[i].id]) return null;
+        return { person: people[i], cell: cell, rect: r, index: i };
+      }
+    }
+    return null;
   }
   function redrawPoster() {
     const d = currentDuration();
@@ -1986,6 +2069,16 @@ input[type="range"] {
       chk.appendChild(document.createTextNode("今日出勤"));
       el.appendChild(chk);
 
+      const resetRow = document.createElement("div");
+      resetRow.className = "mini-row";
+      const resetPos = document.createElement("button");
+      resetPos.type = "button";
+      resetPos.textContent = "位置をリセット";
+      resetPos.dataset.resetFocus = p.id;
+      if (!p.dataUrl) resetPos.disabled = true;
+      resetRow.appendChild(resetPos);
+      fields.appendChild(resetRow);
+
       const actions = document.createElement("div");
       actions.className = "mini-row";
       actions.style.marginTop = "8px";
@@ -2186,6 +2279,16 @@ input[type="range"] {
       }
     });
     box.addEventListener("click", function (e) {
+      const rst = e.target.closest("[data-reset-focus]");
+      if (rst) {
+        const p = personById(rst.dataset.resetFocus);
+        if (p) { p.ox = 0.5; p.oy = 0.5; }
+        scheduleSave();
+        refreshLists();
+        buildStatic();
+        redrawPoster();
+        return;
+      }
       const clr = e.target.closest("[data-clear-photo]");
       if (clr) {
         const p = personById(clr.dataset.clearPhoto);
@@ -2223,9 +2326,14 @@ input[type="range"] {
       if (!rec || !img) return;
       const r = drag.thumb.getBoundingClientRect();
       const scale = Math.max(r.width / img.width, r.height / img.height);
-      rec.ox = clamp(drag.ox - (ev.clientX - drag.x) / (img.width * scale), 0.15, 0.85);
-      rec.oy = clamp(drag.oy - (ev.clientY - drag.y) / (img.height * scale), 0.15, 0.85);
+      const nxt = clampFocus(
+        img, r.width, r.height,
+        drag.ox - (ev.clientX - drag.x) / (img.width * scale),
+        drag.oy - (ev.clientY - drag.y) / (img.height * scale)
+      );
+      rec.ox = nxt.ox; rec.oy = nxt.oy;
       paintThumb(drag.thumb.querySelector("canvas"), rec);
+      redrawPoster();
       e.preventDefault();
     }
     function end() {
@@ -2248,6 +2356,147 @@ input[type="range"] {
     window.addEventListener("touchmove", move, { passive: false });
     window.addEventListener("mouseup", end);
     window.addEventListener("touchend", end);
+  }
+
+  function bindPreviewFocus() {
+    const stage = $("previewStage") || preview.parentElement;
+    const guide = $("focusGuide");
+    let sess = null;
+
+    function eventPoint(e) {
+      if (e.touches && e.touches[0]) return e.touches[0];
+      if (e.changedTouches && e.changedTouches[0]) return e.changedTouches[0];
+      return e;
+    }
+    function toWork(e) {
+      const ev = eventPoint(e);
+      const r = preview.getBoundingClientRect();
+      const w = Math.max(1, r.width), h = Math.max(1, r.height);
+      return {
+        wx: (ev.clientX - r.left) / w * W,
+        wy: (ev.clientY - r.top) / h * H,
+        clientX: ev.clientX,
+        clientY: ev.clientY,
+        rect: r
+      };
+    }
+    function clearTimer() {
+      if (sess && sess.timer) { clearTimeout(sess.timer); sess.timer = 0; }
+    }
+    function setGuide(on) {
+      if (!guide) return;
+      guide.hidden = !on;
+    }
+    function activate() {
+      if (!sess || sess.active || sess.cancelled || !sess.hit) return;
+      if (playing) stopPreview();
+      const hit = sess.hit;
+      sess.active = true;
+      sess.person = hit.person;
+      sess.photo = hit.rect;
+      sess.startOx = hit.person.ox ?? 0.5;
+      sess.startOy = hit.person.oy ?? 0.5;
+      focusUi = { active: true, cell: hit.cell, personId: hit.person.id };
+      if (stage) stage.classList.add("adjusting");
+      setGuide(true);
+      try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) {}
+      if (sess.pointerId != null && preview.setPointerCapture) {
+        try { preview.setPointerCapture(sess.pointerId); } catch (err) {}
+      }
+      redrawPoster();
+    }
+    function applyDrag(e) {
+      if (!sess || !sess.active) return;
+      const p = sess.person;
+      const img = p && images[p.id];
+      if (!p || !img) return;
+      const ev = eventPoint(e);
+      const fr = sess.photo;
+      const scaleImg = Math.max(fr.w / img.width, fr.h / img.height);
+      const screenPerWork = sess.startRect.width / W;
+      const nxt = clampFocus(
+        img, fr.w, fr.h,
+        sess.startOx - (ev.clientX - sess.startX) / Math.max(1e-6, img.width * scaleImg * screenPerWork),
+        sess.startOy - (ev.clientY - sess.startY) / Math.max(1e-6, img.height * scaleImg * screenPerWork)
+      );
+      p.ox = nxt.ox;
+      p.oy = nxt.oy;
+      repaintPersonThumbs(p.id);
+      redrawPoster();
+    }
+    function finish() {
+      if (!sess) return;
+      const wasActive = sess.active;
+      if (sess.pointerId != null && preview.releasePointerCapture) {
+        try { preview.releasePointerCapture(sess.pointerId); } catch (err) {}
+      }
+      clearTimer();
+      sess = null;
+      focusUi = null;
+      if (stage) {
+        stage.classList.remove("adjusting");
+        stage.classList.remove("can-adjust");
+      }
+      setGuide(false);
+      if (wasActive) {
+        scheduleSave();
+        renderTodayList();
+        redrawPoster();
+      }
+    }
+    function onDown(e) {
+      if (saving) return;
+      if (e.pointerType === "mouse" && e.button != null && e.button !== 0) return;
+      if (!layout) return;
+      const pt = toWork(e);
+      if (pt.wx < 0 || pt.wy < 0 || pt.wx > W || pt.wy > H) return;
+      const hit = hitTodayPhoto(pt.wx, pt.wy);
+      clearTimer();
+      sess = {
+        hit: hit,
+        startX: pt.clientX,
+        startY: pt.clientY,
+        startRect: pt.rect,
+        timer: 0,
+        active: false,
+        cancelled: false,
+        pointerId: e.pointerId
+      };
+      if (hit && stage) stage.classList.add("can-adjust");
+      if (!hit) return;
+      sess.timer = setTimeout(activate, FOCUS_LONG_MS);
+    }
+    function onMove(e) {
+      if (!sess) return;
+      const ev = eventPoint(e);
+      if (!sess.active) {
+        const dx = ev.clientX - sess.startX;
+        const dy = ev.clientY - sess.startY;
+        if (dx * dx + dy * dy > FOCUS_CANCEL_PX * FOCUS_CANCEL_PX) {
+          sess.cancelled = true;
+          clearTimer();
+          if (stage) stage.classList.remove("can-adjust");
+        }
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      applyDrag(e);
+    }
+    function onUp(e) {
+      if (!sess) return;
+      if (sess.active && e && e.cancelable) e.preventDefault();
+      finish();
+    }
+
+    preview.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("touchmove", function (e) {
+      if (sess && sess.active && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    preview.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+    preview.addEventListener("dragstart", function (e) { e.preventDefault(); });
   }
 
   function bindTodayEvents() {
@@ -2283,6 +2532,7 @@ input[type="range"] {
     initSparkles();
     bindRosterEvents();
     bindTodayEvents();
+    bindPreviewFocus();
     bindBgControls();
     refreshAll();
     updateFormatHint();
@@ -2488,6 +2738,51 @@ input[type="range"] {
       duration: currentDuration,
       drawAt: function (t) { buildStatic(); drawFrame(wctx, t); blitPreview(); return work.toDataURL("image/png"); },
       setupSample: setupSample,
+      saveAll: saveAll,
+      hitTodayPhoto: hitTodayPhoto,
+      clampFocus: clampFocus,
+      focusRange: focusRange,
+      photoRectForCell: photoRectForCell,
+      focusLongMs: FOCUS_LONG_MS,
+      getLayout: function () { return layout; },
+      getFocusUi: function () { return focusUi ? { active: !!focusUi.active, personId: focusUi.personId } : null; },
+      setPersonFocus: function (id, ox, oy) {
+        const p = personById(id);
+        if (!p) return null;
+        const idx = todayPeople().findIndex(function (x) { return x.id === id; });
+        const cell = (layout && idx >= 0 && layout.cells[idx]) || null;
+        const img = images[id];
+        if (img && cell) {
+          const r = photoRectForCell(cell, layout);
+          const nxt = clampFocus(img, r.w, r.h, ox, oy);
+          p.ox = nxt.ox; p.oy = nxt.oy;
+        } else {
+          p.ox = ox == null ? 0.5 : ox;
+          p.oy = oy == null ? 0.5 : oy;
+        }
+        redrawPoster();
+        return { ox: p.ox, oy: p.oy };
+      },
+      setPersonPhoto: async function (id, dataUrl) {
+        const p = personById(id);
+        if (!p) return false;
+        p.dataUrl = dataUrl;
+        await setPersonImage(id, dataUrl);
+        p.ox = 0.5; p.oy = 0.5;
+        refreshLists();
+        buildStatic();
+        redrawPoster();
+        return true;
+      },
+      previewDataUrl: function () { return preview.toDataURL("image/png"); },
+      samplePhotoCenter: function (index) {
+        if (!layout || !layout.cells[index]) return null;
+        const r = photoRectForCell(layout.cells[index], layout);
+        const x = Math.round(r.x + r.w / 2);
+        const y = Math.round(r.y + r.h / 2);
+        const pix = wctx.getImageData(x, y, 1, 1).data;
+        return { x: x, y: y, r: pix[0], g: pix[1], b: pix[2], a: pix[3] };
+      },
       exportVideo: function () { return recordVideo(); },
       exportPng: async function () {
         buildStatic(); drawFrame(wctx, currentDuration() - 1 / FPS);

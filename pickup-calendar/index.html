@@ -156,6 +156,17 @@ input[type="range"] {
 }
 .bg-sliders { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .hidden { display: none !important; }
+.save-ready {
+  display: none; margin-top: 12px; padding: 12px 12px 10px;
+  border: 1px solid rgba(255, 90, 150, 0.35); border-radius: 14px;
+  background: #1a0c11;
+}
+.save-ready.show { display: block; }
+.save-ready-msg {
+  margin: 0 0 4px; font-size: 0.88rem; text-align: center;
+  color: var(--ink); font-weight: 600; line-height: 1.45;
+}
+.save-ready .btn-row .btn { width: 100%; }
 </style>
 </head>
 <body>
@@ -283,6 +294,15 @@ input[type="range"] {
     <div class="progress" id="progress"><span></span></div>
     <div class="status" id="status"></div>
     <p class="hint" id="formatHint"></p>
+    <div class="save-ready" id="saveReady" hidden>
+      <p class="save-ready-msg" id="saveReadyMsg"></p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-accent" id="btnSavePhotos">写真フォルダに保存</button>
+      </div>
+      <div class="btn-row" id="saveFileRow">
+        <button type="button" class="btn btn-ghost" id="btnSaveFile">ファイルに保存（ダウンロード）</button>
+      </div>
+    </div>
   </section>
 
   <section class="card">
@@ -523,6 +543,8 @@ input[type="range"] {
   let sparkles = [];
   let playing = false, playTimer = 0, playStart = 0;
   let saving = false;
+  let readyExport = null;
+  let lastObjectUrl = null;
 
   const work = $("work");
   const wctx = work.getContext("2d", { alpha: false });
@@ -570,6 +592,10 @@ input[type="range"] {
   let saveTimer = 0;
   function scheduleSave() {
     clearTimeout(saveTimer);
+    if (readyExport && !saving) {
+      clearReadyExport();
+      setStatus("設定が変わったので、もう一度書き出してください。", "warn");
+    }
     saveTimer = setTimeout(saveAll, 400);
   }
   async function saveAll() {
@@ -1627,23 +1653,107 @@ input[type="range"] {
     const n = (state.winnerName || "pickup").replace(/[\\/:*?"<>|]/g, "");
     return "pickup_" + state.year + "-" + String(state.month).padStart(2,"0") + "-" + String(state.today).padStart(2,"0") + "_" + n;
   }
+  function revokeLastUrl() {
+    if (!lastObjectUrl) return;
+    try { URL.revokeObjectURL(lastObjectUrl); } catch (e) {}
+    lastObjectUrl = null;
+  }
   function downloadBlob(blob, filename) {
+    revokeLastUrl();
     const url = URL.createObjectURL(blob);
+    lastObjectUrl = url;
     const a = document.createElement("a");
     a.href = url; a.download = filename;
     document.body.appendChild(a); a.click();
-    setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 4000);
+    setTimeout(function () {
+      if (lastObjectUrl === url) revokeLastUrl();
+      a.remove();
+    }, 4000);
     return url;
   }
-  async function maybeShare(blob, filename, title) {
-    const file = new File([blob], filename, { type: blob.type || "application/octet-stream" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: title }); return true; } catch (e) {
-        if (e && e.name === "AbortError") return true;
+  function shareMime(blob, filename) {
+    const raw = ((blob && blob.type) || "").split(";")[0].trim().toLowerCase();
+    if (raw) return raw;
+    if (/\.png$/i.test(filename)) return "image/png";
+    if (/\.mp4$/i.test(filename)) return "video/mp4";
+    if (/\.webm$/i.test(filename)) return "video/webm";
+    return "application/octet-stream";
+  }
+  function makeShareFile(blob, filename) {
+    return new File([blob], filename, { type: shareMime(blob, filename) });
+  }
+  function canShareFile(file) {
+    try {
+      return !!(file && navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
+    } catch (e) {
+      return false;
+    }
+  }
+  function hideSaveReady() {
+    const box = $("saveReady");
+    if (!box) return;
+    box.classList.remove("show");
+    box.hidden = true;
+  }
+  function clearReadyExport() {
+    readyExport = null;
+    revokeLastUrl();
+    hideSaveReady();
+  }
+  function holdReadyExport(blob, filename, title, kind) {
+    clearReadyExport();
+    let file = null;
+    try { file = makeShareFile(blob, filename); } catch (e) { file = null; }
+    const shareable = canShareFile(file);
+    readyExport = { blob: blob, file: file, filename: filename, title: title, kind: kind, shareable: shareable };
+    const isVideo = kind === "video";
+    const noun = isVideo ? "動画" : "画像";
+    const saveAction = isVideo ? "ビデオを保存" : "画像を保存";
+    const msg = shareable
+      ? (noun + "ができました！下の『写真フォルダに保存』→『" + saveAction + "』でカメラロールに入ります")
+      : (noun + "ができました！下のボタンでファイルを保存できます。");
+    $("saveReadyMsg").textContent = msg;
+    $("btnSavePhotos").textContent = shareable ? "写真フォルダに保存" : "ファイルに保存（ダウンロード）";
+    $("saveFileRow").classList.toggle("hidden", !shareable);
+    const box = $("saveReady");
+    box.hidden = false;
+    box.classList.add("show");
+    setStatus(noun + "ができました。", "ok");
+    try { box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch (e) {}
+  }
+  function shareReadyExport() {
+    if (!readyExport) return;
+    const item = readyExport;
+    if (item.shareable && item.file) {
+      try {
+        const pending = navigator.share({ files: [item.file], title: item.title });
+        if (pending && pending.then) {
+          pending.then(function () {
+            const saveAction = item.kind === "video" ? "ビデオを保存" : "画像を保存";
+            setStatus("共有シートで『" + saveAction + "』を選ぶと、写真フォルダに入ります。", "ok");
+          }).catch(function (e) {
+            if (e && e.name === "AbortError") {
+              setStatus("保存をやめました。もう一度『写真フォルダに保存』を押せます。", "warn");
+              return;
+            }
+            downloadBlob(item.blob, item.filename);
+            setStatus("共有シートを開けなかったので、ファイルとして保存しました。", "warn");
+          });
+        }
+        return;
+      } catch (e) {
+        downloadBlob(item.blob, item.filename);
+        setStatus("共有シートを開けなかったので、ファイルとして保存しました。", "warn");
+        return;
       }
     }
-    downloadBlob(blob, filename);
-    return false;
+    downloadBlob(item.blob, item.filename);
+    setStatus("ファイルをダウンロードしました。", "ok");
+  }
+  function downloadReadyExport() {
+    if (!readyExport) return;
+    downloadBlob(readyExport.blob, readyExport.filename);
+    setStatus("ファイルをダウンロードしました。写真フォルダへ入れるときは『写真フォルダに保存』を使ってください。", "ok");
   }
 
   function setStatus(msg, cls) {
@@ -2057,13 +2167,28 @@ input[type="range"] {
       redrawPoster();
     });
     $("btnPlay").addEventListener("click", function () { ensureAudio(); playPreview(); });
+    $("sfxOn").addEventListener("change", function () {
+      if (readyExport && readyExport.kind === "video" && !saving) {
+        clearReadyExport();
+        setStatus("効果音の設定が変わったので、もう一度動画を書き出してください。", "warn");
+      }
+    });
+    $("btnSavePhotos").addEventListener("click", function () { shareReadyExport(); });
+    $("btnSaveFile").addEventListener("click", function () { downloadReadyExport(); });
     $("btnPng").addEventListener("click", async function () {
+      if (saving) return;
       buildStatic();
       drawFrame(wctx, DURATION - 1/FPS);
       blitPreview();
-      const blob = await new Promise(function (r) { work.toBlob(r, "image/png"); });
-      await maybeShare(blob, fileBase() + ".png", "本日のPICK-UP");
-      setStatus("最終フレームのPNGを保存しました。", "ok");
+      setStatus("画像を準備しています…");
+      try {
+        const blob = await new Promise(function (r) { work.toBlob(r, "image/png"); });
+        if (!blob) throw new Error("PNGを作れませんでした。");
+        holdReadyExport(blob, fileBase() + ".png", "本日のPICK-UP", "png");
+      } catch (e) {
+        console.error(e);
+        setStatus((e && e.message) || "PNGの準備に失敗しました。", "warn");
+      }
     });
     $("btnVideo").addEventListener("click", async function () {
       if (saving) return;
@@ -2072,17 +2197,17 @@ input[type="range"] {
       }
       saving = true;
       $("btnVideo").disabled = true;
+      $("btnPng").disabled = true;
+      clearReadyExport();
       stopPreview();
       setStatus("動画を書き出しています… 約8秒かかります。画面を閉じないでください。");
       setProgress(0);
       try {
         const result = await recordVideo();
         const ext = extFor(result.mime);
-        await maybeShare(result.blob, fileBase() + "." + ext, "本日のPICK-UP");
+        holdReadyExport(result.blob, fileBase() + "." + ext, "本日のPICK-UP", "video");
         if (ext === "webm") {
-          setStatus("WebMで保存しました。InstagramにはMP4が必要なので、可能ならiPhoneのSafariで開き直して保存してください。", "warn");
-        } else {
-          setStatus("MP4を保存しました。Instagramのストーリーズに上げられます。", "ok");
+          setStatus("WebMの動画ができました。保存は下のボタンからできます。InstagramにはMP4が必要なので、可能ならiPhoneのSafariで開き直してください。", "warn");
         }
       } catch (e) {
         console.error(e);
@@ -2090,6 +2215,7 @@ input[type="range"] {
       } finally {
         saving = false;
         $("btnVideo").disabled = false;
+        $("btnPng").disabled = false;
         setProgress(null);
         redrawPoster();
       }

@@ -1430,11 +1430,13 @@ input[type="range"] {
     const logoH = hasLogo ? (compact ? 72 : 100) : 0;
     const storeY = topPad + logoH + (hasLogo ? 10 : 0);
     const dateSize = compact ? 78 : (n <= 2 ? 118 : 96);
+    const titleSize = compact ? 52 : 62;
+    const subSize = compact ? 22 : 26;
     const dateY = storeY + 46;
-    const titleY = dateY + dateSize + (compact ? 8 : 14);
-    const subY = titleY + (compact ? 50 : 62);
-    const decoY = subY + (compact ? 40 : 46);
-    const gridTop = decoY + (compact ? 16 : 24);
+    const titleY = dateY + dateSize + (compact ? 12 : 16);
+    const subY = titleY + titleSize + (compact ? 14 : 18);
+    const decoY = subY + subSize + (compact ? 18 : 22);
+    const gridTop = decoY + (compact ? 20 : 26);
     const footerH = (state.footer || "").trim() ? (compact ? 70 : 86) : (compact ? 36 : 48);
     const gridBottom = H - footerH;
     const availH = Math.max(200, gridBottom - gridTop);
@@ -1474,7 +1476,7 @@ input[type="range"] {
     }
     return {
       n: n, plan: plan, compact: compact, topPad: topPad, logoH: logoH,
-      storeY: storeY, dateY: dateY, dateSize: dateSize, titleY: titleY, subY: subY, decoY: decoY,
+      storeY: storeY, dateY: dateY, dateSize: dateSize, titleY: titleY, titleSize: titleSize, subY: subY, subSize: subSize, decoY: decoY,
       gridTop: gridTop, gridBottom: gridBottom, gridY: gridY, gridH: gridH, gridW: gridW,
       cellW: cellW, cellH: cellH, gapX: gapX, gapY: gapY, nameBar: nameBar,
       radius: radius, border: border, cells: cells, footerH: footerH, side: side
@@ -1554,7 +1556,7 @@ input[type="range"] {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     const title = "本日の出勤";
-    const tSize = L.compact ? 52 : 62;
+    const tSize = L.titleSize;
     ctx.font = "700 " + tSize + "px " + FONTS.serif;
     if (th.textShadow) {
       ctx.shadowColor = "rgba(20, 70, 95, 0.45)";
@@ -1571,7 +1573,7 @@ input[type="range"] {
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    const subSize = L.compact ? 22 : 26;
+    const subSize = L.subSize;
     ctx.font = "600 " + subSize + "px " + FONTS.display;
     ctx.fillStyle = css(th.gold, 0.95);
     if (th.textShadow) {
